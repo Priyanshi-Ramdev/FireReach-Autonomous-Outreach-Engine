@@ -22,3 +22,32 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+node_modules/
+__pycache__/
+
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python virtual environments
+backend/.venv/
+backend/venv/
+__pycache__/
+*.pyc
+
+# Node and UI Build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.DS_Store
+.DS_Store
+
+# Temporary generated files
+test_agent.py

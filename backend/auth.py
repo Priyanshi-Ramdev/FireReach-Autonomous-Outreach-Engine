@@ -1,8 +1,13 @@
 import os
+from pathlib import Path
+
+from dotenv import load_dotenv
 import jwt
 from datetime import datetime, timedelta
 from fastapi import HTTPException, Security, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+load_dotenv(dotenv_path=Path(__file__).parent / ".env")
 
 SECRET_KEY = os.getenv("SECRET_KEY", "super-secret-firereach-key")
 ALGORITHM = "HS256"

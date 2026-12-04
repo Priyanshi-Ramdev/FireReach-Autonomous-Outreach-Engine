@@ -41,7 +41,17 @@ export default function Sidebar() {
         ))}
       </nav>
       
-      <div className="p-6">
+      <div className="p-6 space-y-4">
+        <button
+          onClick={() => {
+            localStorage.removeItem("firereach_token");
+            window.location.reload();
+          }}
+          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-850 hover:bg-red-950/40 text-slate-300 hover:text-red-200 border border-slate-700/50 hover:border-red-900/50 rounded-xl text-sm font-medium transition-all"
+        >
+          Logout
+        </button>
+
         <div className="bg-slate-800 rounded-xl p-4 border border-slate-700">
           <div className="flex items-center gap-2 text-green-400 text-sm font-semibold mb-1">
              <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse shadow-[0_0_8px_#22c55e]"></span>

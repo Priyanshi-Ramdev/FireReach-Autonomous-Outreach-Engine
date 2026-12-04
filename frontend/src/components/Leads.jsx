@@ -22,6 +22,8 @@ function ConfidenceBadge({ score }) {
   );
 }
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8001';
+
 export default function Leads() {
   const [leads, setLeads] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
@@ -32,7 +34,7 @@ export default function Leads() {
   const fetchLeads = async () => {
     try {
       const token = localStorage.getItem("firereach_token");
-      const res = await fetch("http://127.0.0.1:8000/api/leads", {
+      const res = await fetch(`${API_URL}/api/leads`, {
         headers: { "Authorization": `Bearer ${token}` }
       });
       const data = await res.json();

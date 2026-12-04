@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8001';
+
 function ConfidenceBadge({ score }) {
   if (score === null || score === undefined) return null;
   const high = score >= 70;
@@ -30,6 +32,7 @@ function ConfidenceBadge({ score }) {
 
 export default function Dashboard() {
   const [icp, setIcp] = useState("Series B SaaS startups hiring backend engineers");
+  const [location, setLocation] = useState("");
   const [loadingText, setLoadingText] = useState("");
   const [error, setError] = useState(null);
   
@@ -55,6 +58,7 @@ export default function Dashboard() {
   const [autopilot, setAutopilot] = useState(false);
   const [agentLogs, setAgentLogs] = useState([]);
   const [showConsole, setShowConsole] = useState(false);
+  const [outreachMode, setOutreachMode] = useState("auto"); // 'auto' | 'manual'
 
   useEffect(() => {
     const loadDashboardData = async () => {
@@ -97,11 +101,11 @@ export default function Dashboard() {
     setError(null);
     try {
       if (autopilot) {
-        const data = await discoverAutopilot(icp);
+        const data = await discoverAutopilot(icp, location);
         setLeads(data);
         setStage("leads");
       } else {
-        const data = await discoverCompanies(icp);
+        const data = await discoverCompanies(icp, location);
         setCompanies(data);
         setStage("companies");
       }
@@ -145,7 +149,9 @@ export default function Dashboard() {
     setShowConsole(true);
 
     try {
-      const startData = await runDirectAgent(icp, selectedCompany.name, lead.email || "none@none.com", lead.first_name + " " + lead.last_name, lead.title);
+      const companyName = lead.company_name || selectedCompany?.name || "Company";
+      const combinedIcp = location ? `${icp} in ${location}` : icp;
+      const startData = await runDirectAgent(combinedIcp, companyName, lead.email || "none@none.com", lead.first_name + " " + lead.last_name, lead.title);
       // Backend returns { status: "dispatched", job_id: "..." }
       const jobId = startData.job_id || startData.id;
 
@@ -156,14 +162,14 @@ export default function Dashboard() {
       setAgentLogs(prev => [...prev, `Job dispatched: ${jobId.substring(0, 8)}...`]);
 
       // Connect WebSocket for live updates
-      const ws = new WebSocket(`ws://127.0.0.1:8000/ws/jobs/${jobId}`);
+      const ws = new WebSocket(`ws://127.0.0.1:8001/ws/jobs/${jobId}`);
       
       // Safety timeout: if no terminal status in 120s, poll once and show result
       const fallbackTimer = setTimeout(async () => {
         ws.close();
         try {
           const token = localStorage.getItem("firereach_token");
-          const r = await fetch(`http://127.0.0.1:8000/api/jobs/${jobId}`, {
+          const r = await fetch(`${API_URL}/api/jobs/${jobId}`, {
             headers: { "Authorization": `Bearer ${token}` }
           });
           const data = await r.json();
@@ -201,7 +207,7 @@ export default function Dashboard() {
               clearTimeout(fallbackTimer);
               ws.close();
               const token = localStorage.getItem("firereach_token");
-              fetch(`http://127.0.0.1:8000/api/jobs/${jobId}`, {
+              fetch(`${API_URL}/api/jobs/${jobId}`, {
                 headers: { "Authorization": `Bearer ${token}` }
               })
                 .then(r => r.json())
@@ -225,12 +231,80 @@ export default function Dashboard() {
     }
   };
 
+  const handleWriteOwnMail = (lead) => {
+    setSelectedLead(lead);
+    setOutreachMode("manual");
+    const companyName = lead.company_name || selectedCompany?.name || "your company";
+    const title = lead.title || "Executive";
+    const firstName = lead.first_name || "there";
+    
+    let subject = `Outreach regarding ${companyName}`;
+    let bodySnippet = "";
+    if (icp) {
+      subject = `Strategic alignment for ${companyName}`;
+      bodySnippet = `I wanted to reach out because we specialize in helping teams with: "${icp}". Given your role as ${title} at ${companyName}, I thought this would be highly relevant.`;
+    } else {
+      bodySnippet = `I wanted to reach out to connect with you regarding your work as ${title} at ${companyName}.`;
+    }
+
+    const fullDraft = `Subject: ${subject}
+
+Hi ${firstName},
+
+${bodySnippet}
+
+We work with companies like ${companyName} to streamline operations and drive growth.
+
+Would you be open to a brief 10-minute introductory call next week?
+
+Best,`;
+
+    setDraftText(fullDraft);
+    setResults({ id: "manual", target_email: lead.email, signals: [], research: "" });
+    setStage("results");
+  };
+
   // 4. Approve Draft
   const handleApprove = async () => {
-    if (!results || !results.id) return;
     setSending(true);
     try {
-      await approveJob(results.id, draftText);
+      if (outreachMode === "manual") {
+        let subject = `Outreach for ${selectedCompany?.name || 'Company'}`;
+        let body = draftText;
+        
+        if (draftText && draftText.includes("Subject:")) {
+          const lines = draftText.split('\n');
+          for (let line of lines) {
+            if (line.trim().startsWith("Subject:")) {
+              subject = line.replace("Subject:", "").trim();
+              body = draftText.replace(line, "").trim();
+              break;
+            }
+          }
+        }
+        
+        const token = localStorage.getItem('firereach_token');
+        const response = await fetch(`${API_URL}/api/quick-manual-dispatch`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            to_email: selectedLead.email || "none@none.com",
+            subject: subject,
+            body: body
+          })
+        });
+
+        if (!response.ok) {
+          const data = await response.json().catch(() => null);
+          throw new Error(data?.detail || `Server error: ${response.status}`);
+        }
+      } else {
+        if (!results || !results.id) return;
+        await approveJob(results.id, draftText);
+      }
       setSent(true);
     } catch (err) {
       alert("Failed to send email: " + err.message);
@@ -352,6 +426,22 @@ export default function Dashboard() {
                 />
               </div>
 
+              <div>
+                <label className="text-sm font-medium text-gray-700 flex gap-2 items-center mb-2">
+                  <Target size={16} className="text-gray-400" />
+                  Target Location / Area (Optional)
+                </label>
+                <input
+                  type="text"
+                  name="location"
+                  placeholder="e.g. Panipat, London, San Francisco"
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  disabled={stage !== "icp_input" && stage !== "companies"}
+                  className="w-full border rounded-lg p-3 text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:bg-gray-50 disabled:text-gray-500"
+                />
+              </div>
+
               {stage === "icp_input" && (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200">
@@ -419,7 +509,9 @@ export default function Dashboard() {
                      <div className="bg-emerald-100 p-2 rounded-md"><UserCheck size={16} className="text-emerald-600" /></div>
                     <div className="overflow-hidden">
                       <p className="text-sm font-semibold text-gray-900 truncate">{selectedLead.first_name} {selectedLead.last_name}</p>
-                      <p className="text-xs text-gray-500 truncate">{selectedLead.title}</p>
+                      <p className="text-xs text-gray-500 truncate">
+                        {selectedLead.title} at {selectedLead.company_name || selectedCompany?.name || 'Company'}
+                      </p>
                     </div>
                   </div>
                 )}
@@ -493,10 +585,16 @@ export default function Dashboard() {
           {stage === "leads" && !loadingText && (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
               <div className="flex items-center gap-3 mb-2">
-                <button onClick={() => setStage("companies")} className="text-sm text-gray-500 hover:text-indigo-600 font-medium">← Back</button>
+                <button onClick={() => {
+                  if (selectedCompany) {
+                    setStage("companies");
+                  } else {
+                    setStage("icp_input");
+                  }
+                }} className="text-sm text-gray-500 hover:text-indigo-600 font-medium">← Back</button>
                 <h2 className="text-lg font-semibold text-gray-800 flex items-center gap-2">
                   <User size={20} className="text-indigo-500" />
-                  Executives at {selectedCompany?.name}
+                  {selectedCompany ? `Executives at ${selectedCompany.name}` : "Discovered Executives"}
                 </h2>
               </div>
 
@@ -521,12 +619,23 @@ export default function Dashboard() {
                       </div>
                     </div>
                     
-                    <button 
-                      onClick={() => handleSelectLead(lead)}
-                      className="w-full bg-slate-900 hover:bg-indigo-600 text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2"
-                    >
-                      <Sparkles size={16} /> Target Executive
-                    </button>
+                    <div className="flex gap-2 mt-auto">
+                      <button 
+                        onClick={() => {
+                          setOutreachMode("auto");
+                          handleSelectLead(lead);
+                        }}
+                        className="flex-1 bg-indigo-650 hover:bg-indigo-700 text-white px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 shadow-md shadow-indigo-600/10"
+                      >
+                        <Sparkles size={14} /> Auto-Generate
+                      </button>
+                      <button 
+                        onClick={() => handleWriteOwnMail(lead)}
+                        className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
+                      >
+                        <Send size={14} className="text-slate-400" /> Write Own
+                      </button>
+                    </div>
                   </div>
                 ))}
 
@@ -543,31 +652,33 @@ export default function Dashboard() {
           {stage === "results" && results && (
             <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               
-              <div className="bg-white rounded-xl shadow p-6 border border-gray-100">
-                <h3 className="font-semibold flex items-center gap-2 text-gray-800 border-b border-gray-100 pb-4 mb-4">
-                  <Activity size={18} className="text-indigo-500" />
-                  Live Verification Complete
-                </h3>
+              {outreachMode === "auto" && (
+                <div className="bg-white rounded-xl shadow p-6 border border-gray-100">
+                  <h3 className="font-semibold flex items-center gap-2 text-gray-800 border-b border-gray-100 pb-4 mb-4">
+                    <Activity size={18} className="text-indigo-500" />
+                    Live Verification Complete
+                  </h3>
 
-                <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Company Signals Harvested</h4>
-                <ul className="text-sm text-gray-600 space-y-2 mb-6 bg-slate-50 p-4 rounded-lg">
-                  {results.signals?.map((s, i) => (
-                     <li key={i} className="flex gap-2">
-                       <span className="text-indigo-400 mt-0.5 shrink-0">•</span>
-                       <span>{s}</span>
-                     </li>
-                  ))}
-                </ul>
+                  <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Company Signals Harvested</h4>
+                  <ul className="text-sm text-gray-600 space-y-2 mb-6 bg-slate-50 p-4 rounded-lg">
+                    {results.signals?.map((s, i) => (
+                       <li key={i} className="flex gap-2">
+                         <span className="text-indigo-400 mt-0.5 shrink-0">•</span>
+                         <span>{s}</span>
+                       </li>
+                    ))}
+                  </ul>
 
-                <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Copywriter Research Brief</h4>
-                <p className="text-sm text-gray-700 whitespace-pre-line leading-relaxed bg-slate-50 p-4 rounded-lg">{results.research}</p>
-              </div>
+                  <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Copywriter Research Brief</h4>
+                  <p className="text-sm text-gray-700 whitespace-pre-line leading-relaxed bg-slate-50 p-4 rounded-lg">{results.research}</p>
+                </div>
+              )}
 
               <div className="bg-white rounded-xl shadow p-6 border-t-4 border-indigo-500">
                 <div className="flex justify-between items-center mb-4">
                   <h3 className="font-semibold flex items-center gap-2 text-gray-800">
                     <Send size={18} className="text-indigo-600"/>
-                    Hyper-Personalized Draft
+                    {outreachMode === "auto" ? "Hyper-Personalized Draft" : "Custom Outreach Draft"}
                   </h3>
                   <div className="flex items-center gap-2">
                     <div className="relative group">

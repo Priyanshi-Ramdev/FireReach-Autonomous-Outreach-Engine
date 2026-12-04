@@ -26,7 +26,7 @@ async def get_llm(ws_settings: dict, model_type="versatile"):
         groq_llm = ChatGroq(temperature=0, groq_api_key=groq_key, model_name=model_name, timeout=15)
             
     if gemini_key:
-        gemini_llm = ChatGoogleGenerativeAI(model="gemini-1.5-flash", google_api_key=gemini_key, temperature=0, timeout=15)
+        gemini_llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", google_api_key=gemini_key, temperature=0, timeout=15)
     
     # Return a dictionary for the direct resilient_ainvoke callers
     llm_dict = {"groq": groq_llm, "gemini": gemini_llm}

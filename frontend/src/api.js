@@ -1,44 +1,56 @@
-const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8001';
 
 const getAuthHeaders = () => {
   const token = localStorage.getItem("firereach_token");
   return token ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
 };
 
-export const discoverCompanies = async (icp) => {
-  const response = await fetch(`${API_URL}/api/discover/companies`, {
+const authorizedFetch = async (url, options = {}) => {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      ...getAuthHeaders(),
+      ...options.headers,
+    },
+  });
+  if (response.status === 401) {
+    localStorage.removeItem("firereach_token");
+    window.location.reload();
+    throw new Error('Session expired. Please log in again.');
+  }
+  return response;
+};
+
+export const discoverCompanies = async (icp, location = "") => {
+  const response = await authorizedFetch(`${API_URL}/api/discover/companies`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ icp }),
+    body: JSON.stringify({ icp, location }),
   });
   if (!response.ok) throw new Error('Failed to discover companies');
   return response.json();
 };
 
 export const discoverLeads = async (icp, company, domain) => {
-  const response = await fetch(`${API_URL}/api/discover/leads`, {
+  const response = await authorizedFetch(`${API_URL}/api/discover/leads`, {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify({ icp, company, domain }),
   });
   if (!response.ok) throw new Error('Failed to discover leads');
   return response.json();
 };
 
-export const discoverAutopilot = async (icp) => {
-  const response = await fetch(`${API_URL}/api/discover/autopilot`, {
+export const discoverAutopilot = async (icp, location = "") => {
+  const response = await authorizedFetch(`${API_URL}/api/discover/autopilot`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ icp }),
+    body: JSON.stringify({ icp, location }),
   });
   if (!response.ok) throw new Error('Autopilot discovery failed');
   return response.json();
 };
 
 export const runDirectAgent = async (icp, company, email, leadName, leadTitle) => {
-  const response = await fetch(`${API_URL}/api/jobs/direct`, {
+  const response = await authorizedFetch(`${API_URL}/api/jobs/direct`, {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify({ icp, company, email, lead_name: leadName, lead_title: leadTitle }),
   });
   if (!response.ok) {
@@ -50,9 +62,8 @@ export const runDirectAgent = async (icp, company, email, leadName, leadTitle) =
 
 export const runAgent = async (company, icp, email) => {
   try {
-    const response = await fetch(`${API_URL}/run-agent`, {
+    const response = await authorizedFetch(`${API_URL}/run-agent`, {
       method: 'POST',
-      headers: getAuthHeaders(),
       body: JSON.stringify({ company, icp, email }),
     });
     
@@ -70,9 +81,8 @@ export const runAgent = async (company, icp, email) => {
 
 export const approveJob = async (jobId, emailDraft = null) => {
   try {
-    const response = await fetch(`${API_URL}/api/jobs/${jobId}/approve`, {
+    const response = await authorizedFetch(`${API_URL}/api/jobs/${jobId}/approve`, {
       method: 'POST',
-      headers: getAuthHeaders(),
       body: JSON.stringify({ email_draft: emailDraft }),
     });
 
@@ -88,11 +98,18 @@ export const approveJob = async (jobId, emailDraft = null) => {
   }
 };
 
+export const getJob = async (jobId) => {
+  const response = await authorizedFetch(`${API_URL}/api/jobs/${jobId}`);
+  if (!response.ok) {
+    const err = await response.json().catch(() => null);
+    throw new Error(err?.detail || 'Failed to load generated job');
+  }
+  return response.json();
+};
+
 export const getStats = async () => {
   try {
-    const response = await fetch(`${API_URL}/api/stats`, {
-      headers: getAuthHeaders(),
-    });
+    const response = await authorizedFetch(`${API_URL}/api/stats`);
     if (!response.ok) throw new Error('Failed to fetch stats');
     return await response.json();
   } catch (error) {
@@ -102,35 +119,29 @@ export const getStats = async () => {
 };
 
 export const listCampaigns = async () => {
-  const response = await fetch(`${API_URL}/api/campaigns`, {
-    headers: getAuthHeaders(),
-  });
+  const response = await authorizedFetch(`${API_URL}/api/campaigns`);
   if (!response.ok) throw new Error('Failed to list campaigns');
   return response.json();
 };
 
-export const createCampaign = async (name, icp, targetCount) => {
-  const response = await fetch(`${API_URL}/api/campaigns`, {
+export const createCampaign = async (name, icp, targetCount, location = "") => {
+  const response = await authorizedFetch(`${API_URL}/api/campaigns`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ name, icp, target_count: parseInt(targetCount) }),
+    body: JSON.stringify({ name, icp, target_count: parseInt(targetCount), location }),
   });
   if (!response.ok) throw new Error('Failed to create campaign');
   return response.json();
 };
 
 export const getWorkspaceSettings = async () => {
-  const response = await fetch(`${API_URL}/api/workspace/settings`, {
-    headers: getAuthHeaders(),
-  });
+  const response = await authorizedFetch(`${API_URL}/api/workspace/settings`);
   if (!response.ok) throw new Error('Failed to fetch workspace settings');
   return response.json();
 };
 
 export const updateWorkspaceSettings = async (settings) => {
-  const response = await fetch(`${API_URL}/api/workspace/settings`, {
+  const response = await authorizedFetch(`${API_URL}/api/workspace/settings`, {
     method: 'PATCH',
-    headers: getAuthHeaders(),
     body: JSON.stringify(settings),
   });
   if (!response.ok) throw new Error('Failed to update workspace settings');
@@ -138,26 +149,22 @@ export const updateWorkspaceSettings = async (settings) => {
 };
 
 export const getAnalyticsTrends = async () => {
-  const response = await fetch(`${API_URL}/api/analytics/trends`, {
-    headers: getAuthHeaders(),
-  });
+  const response = await authorizedFetch(`${API_URL}/api/analytics/trends`);
   if (!response.ok) throw new Error('Failed to fetch analytics');
   return response.json();
 };
 
 export const deleteLead = async (id) => {
-  const response = await fetch(`${API_URL}/api/leads/${id}`, {
+  const response = await authorizedFetch(`${API_URL}/api/leads/${id}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
   });
   if (!response.ok) throw new Error('Failed to delete lead');
   return response.json();
 };
 
 export const bulkApproveLeads = async (leadIds) => {
-  const response = await fetch(`${API_URL}/api/leads/bulk/approve`, {
+  const response = await authorizedFetch(`${API_URL}/api/leads/bulk/approve`, {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify({ lead_ids: leadIds }),
   });
   if (!response.ok) throw new Error('Failed to bulk approve leads');
@@ -165,24 +172,22 @@ export const bulkApproveLeads = async (leadIds) => {
 };
 
 export const getTemplates = async () => {
-  const response = await fetch(`${API_URL}/api/workspace/templates`, {
-    headers: getAuthHeaders(),
-  });
+  const response = await authorizedFetch(`${API_URL}/api/workspace/templates`);
   if (!response.ok) throw new Error('Failed to fetch templates');
   return response.json();
 };
 
 export const createTemplate = async (name, content) => {
-  const response = await fetch(`${API_URL}/api/workspace/templates`, {
+  const response = await authorizedFetch(`${API_URL}/api/workspace/templates`, {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify({ name, content }),
   });
   if (!response.ok) throw new Error('Failed to save template');
   return response.json();
 };
 
-
-
-
-
+export const listLeads = async () => {
+  const response = await authorizedFetch(`${API_URL}/api/leads`);
+  if (!response.ok) throw new Error('Failed to load leads');
+  return response.json();
+};

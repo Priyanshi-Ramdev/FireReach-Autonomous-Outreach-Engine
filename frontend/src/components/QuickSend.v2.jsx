@@ -1,0 +1,15 @@
+import { useState } from 'react';
+import { Send,Mail,Type,Loader2,CheckCircle2,AlertCircle } from 'lucide-react';
+const API_URL=import.meta.env.VITE_API_URL||'http://127.0.0.1:8001';
+export default function QuickSend(){
+ const [form,setForm]=useState({to_email:'',subject:'',body:''}),[status,setStatus]=useState('idle'),[error,setError]=useState('');
+ const submit=async(e)=>{e.preventDefault();setStatus('sending');setError('');try{const r=await fetch(`${API_URL}/api/quick-manual-dispatch`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${localStorage.getItem('firereach_token')}`},body:JSON.stringify(form)});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Delivery failed');setStatus('success');setForm({to_email:'',subject:'',body:''});setTimeout(()=>setStatus('idle'),3000)}catch(err){setError(err.message);setStatus('error')}};
+ return <div className="page-content"><header className="page-header"><div><div className="eyebrow"><span/>Manual outreach</div><h1>Quick Send</h1><p>Create and deliver a polished email without starting a full campaign.</p></div></header>
+  <div className="quick-layout"><section className="panel-card quick-form-card"><div className="panel-heading"><div><span className="step-number"><Send size={14}/></span><h2>Compose email</h2></div><span className="draft-badge">Draft</span></div>
+   <form onSubmit={submit}><label className="field-label">Recipient</label><div className="input-wrap"><Mail size={17}/><input required type="email" value={form.to_email} onChange={e=>setForm({...form,to_email:e.target.value})} placeholder="name@company.com" /></div>
+    <label className="field-label">Subject</label><div className="input-wrap"><Type size={17}/><input required value={form.subject} onChange={e=>setForm({...form,subject:e.target.value})} placeholder="A quick idea for your team" /></div>
+    <label className="field-label">Message</label><textarea className="text-field message-field" required rows="12" value={form.body} onChange={e=>setForm({...form,body:e.target.value})} placeholder="Write a clear, personal message..." />
+    {error&&<div className="inline-error"><AlertCircle size={16}/>{error}</div>}{status==='success'&&<div className="success-inline"><CheckCircle2 size={16}/>Email sent successfully</div>}
+    <button className="primary-button wide" disabled={status==='sending'||!form.to_email||!form.subject||!form.body}>{status==='sending'?<><Loader2 className="spin" size={18}/>Sending email</>:<>Send email <Send size={18}/></>}</button>
+   </form></section><aside className="send-aside"><div className="send-preview"><div className="preview-top"><span>EMAIL PREVIEW</span><div className="preview-dots"><i/><i/><i/></div></div><div className="preview-meta"><span>To</span><strong>{form.to_email||'Recipient'}</strong></div><div className="preview-meta"><span>Subject</span><strong>{form.subject||'Untitled message'}</strong></div><div className="preview-body">{form.body||'Your composed message will appear here as you write.'}</div></div></aside></div></div>
+}

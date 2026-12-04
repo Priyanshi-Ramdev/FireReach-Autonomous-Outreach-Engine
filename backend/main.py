@@ -4,19 +4,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List
 import uuid
+import asyncio
 from agent import run_firereach_agent
 from auth import get_current_user, create_access_token, ADMIN_PASSWORD
 from database import (
     jobs_collection, get_job_state, update_job_state, campaigns_collection, 
     get_campaign_state, add_job_to_campaign, get_workspace_settings, 
-    update_workspace_settings, templates_collection
+    update_workspace_settings, templates_collection, ensure_database_ready
 )
 from discover import discover_companies_raw, discover_leads_raw
-from tools import tool_signal_harvester, tool_research_analyst, tool_outreach_automated_sender
+from tools import tool_signal_harvester, tool_research_analyst, tool_outreach_automated_sender, stream_thought
 from models import JobState, CampaignState, WorkspaceSettings, WorkspaceTemplate
 from websocket_manager import manager
+from config import settings
+from email_service import send_email
 
 app = FastAPI(title="FireReach API")
+
+@app.on_event("startup")
+async def startup_database():
+    await ensure_database_ready()
 
 app.add_middleware(
     CORSMiddleware,
@@ -42,6 +49,7 @@ class CampaignRequest(BaseModel):
     name: str
     icp: str
     target_count: int = 5
+    location: Optional[str] = None
 
 class CampaignResponse(BaseModel):
     id: str
@@ -49,6 +57,7 @@ class CampaignResponse(BaseModel):
 
 class DiscoverCompaniesRequest(BaseModel):
     icp: str
+    location: Optional[str] = None
 
 class DiscoverLeadsRequest(BaseModel):
     icp: str
@@ -57,7 +66,7 @@ class DiscoverLeadsRequest(BaseModel):
 
 @app.post("/api/discover/companies", dependencies=[Depends(get_current_user)])
 async def api_discover_companies(req: DiscoverCompaniesRequest):
-    return await discover_companies_raw(req.icp)
+    return await discover_companies_raw(req.icp, req.location)
 
 @app.post("/api/discover/leads", dependencies=[Depends(get_current_user)])
 async def api_discover_leads(req: DiscoverLeadsRequest):
@@ -65,6 +74,7 @@ async def api_discover_leads(req: DiscoverLeadsRequest):
 
 class AutopilotRequest(BaseModel):
     icp: str
+    location: Optional[str] = None
 
 @app.post("/api/discover/autopilot", dependencies=[Depends(get_current_user)])
 async def api_discover_autopilot(req: AutopilotRequest):
@@ -73,14 +83,23 @@ async def api_discover_autopilot(req: AutopilotRequest):
     Returns a flattened list of discovered leads across all companies.
     """
     try:
-        companies = await discover_companies_raw(req.icp)
+        companies = await discover_companies_raw(req.icp, req.location)
         all_leads = []
-        for comp in companies[:3]: # Limit to top 3 for speed
-            leads = await discover_leads_raw(comp['name'], comp['domain'], req.icp)
-            for l in leads[:2]: # Top 2 per company
-                l['company_name'] = comp['name']
-                l['company_domain'] = comp['domain']
-                all_leads.append(l)
+        valid_companies = [
+            comp for comp in companies[:3]
+            if comp.get('name') and comp.get('domain') not in (None, '', 'unknown')
+        ]
+        lead_groups = await asyncio.gather(*[
+            discover_leads_raw(comp['name'], comp['domain'], req.icp)
+            for comp in valid_companies
+        ], return_exceptions=True)
+        for comp, leads in zip(valid_companies, lead_groups):
+            if isinstance(leads, Exception):
+                continue
+            for lead in leads[:2]:
+                lead['company_name'] = comp['name']
+                lead['company_domain'] = comp['domain']
+                all_leads.append(lead)
         return all_leads
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -130,16 +149,17 @@ async def login(req: LoginRequest):
 @app.post("/api/campaigns", response_model=CampaignResponse, dependencies=[Depends(get_current_user)])
 async def create_campaign(request: CampaignRequest, background_tasks: BackgroundTasks):
     try:
+        combined_icp = f"{request.icp} in {request.location}" if request.location else request.icp
         new_campaign = CampaignState(
             name=request.name,
-            icp=request.icp,
+            icp=combined_icp,
             target_count=request.target_count
         )
         await campaigns_collection.insert_one(new_campaign.dict(by_alias=True))
         
         # Async background execution for multiple jobs
         for i in range(request.target_count):
-            new_job = JobState(icp=f"{request.icp} - variant {i+1}") # naive variance for now
+            new_job = JobState(icp=f"{combined_icp} - variant {i+1}") # naive variance for now
             await jobs_collection.insert_one(new_job.dict(by_alias=True))
             await add_job_to_campaign(new_campaign.id, new_job.id)
             
@@ -255,10 +275,9 @@ async def create_direct_job(request: DirectJobRequest, background_tasks: Backgro
     
     return {"status": "dispatched", "job_id": job_id}
 
-@app.post("/api/quick-manual-dispatch")
+@app.post("/api/quick-manual-dispatch", dependencies=[Depends(get_current_user)])
 async def send_manual_mail(request: ManualMailRequest):
     try:
-        from email_service import send_email
         print(f"ALERTA: Manual email attempt to {request.to_email}")
         result = send_email(request.to_email, request.subject, request.body)
         if result["status"] == "error":
@@ -344,12 +363,24 @@ async def list_jobs():
 
 @app.get("/api/leads", dependencies=[Depends(get_current_user)])
 async def list_leads():
-    # Only return jobs that actively discovered an email target
-    cursor = jobs_collection.find({"target_email": {"$ne": None}}).sort("created_at", -1)
-    leads = await cursor.to_list(length=200)
-    for l in leads:
-        l["id"] = l.pop("_id")
-    return leads
+    await ensure_database_ready()
+    try:
+        import database as database_module
+        live_jobs_collection = database_module.jobs_collection
+        if live_jobs_collection is None:
+            raise RuntimeError("Database jobs collection is unavailable")
+        cursor = live_jobs_collection.find({"target_email": {"$ne": None}}).sort("created_at", -1)
+        leads = await cursor.to_list(length=200)
+        serialized = []
+        for lead in leads:
+            lead = dict(lead)
+            lead_id = lead.pop("_id", None)
+            if lead_id:
+                lead["id"] = str(lead_id)
+            serialized.append(lead)
+        return serialized
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to load approval drafts: {str(exc)}")
 
 @app.delete("/api/leads/{lead_id}", dependencies=[Depends(get_current_user)])
 async def delete_lead(lead_id: str):
@@ -415,30 +446,35 @@ async def approve_job(job_id: str, req: ApproveRequest):
 
 @app.get("/api/stats", dependencies=[Depends(get_current_user)])
 async def get_stats():
+    await ensure_database_ready()
     try:
-        total_leads = await jobs_collection.count_documents({"target_email": {"$ne": None}})
-        emails_sent = await jobs_collection.count_documents({"status": "sent"})
-        pending_approval = await jobs_collection.count_documents({"status": "pending_approval"})
-        active_campaigns = await campaigns_collection.count_documents({"status": "running"})
-        
-        return {
-            "total_leads": total_leads,
-            "emails_sent": emails_sent,
-            "pending_approval": pending_approval,
-            "active_campaigns": active_campaigns
-        }
+        import database as database_module
+        live_jobs = database_module.jobs_collection
+        live_campaigns = database_module.campaigns_collection
+        if live_jobs is None or live_campaigns is None:
+            raise RuntimeError("Database collections unavailable")
+        total_leads = await live_jobs.count_documents({"target_email": {"$ne": None}})
+        emails_sent = await live_jobs.count_documents({"status": "sent"})
+        pending_approval = await live_jobs.count_documents({"status": "pending_approval"})
+        active_campaigns = await live_campaigns.count_documents({"status": "running"})
+        return {"total_leads": total_leads, "emails_sent": emails_sent, "pending_approval": pending_approval, "active_campaigns": active_campaigns}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/analytics/trends", dependencies=[Depends(get_current_user)])
 async def get_analytics_trends():
+    await ensure_database_ready()
     try:
+        import database as database_module
+        live_jobs = database_module.jobs_collection
+        if live_jobs is None:
+            raise RuntimeError("Database jobs collection unavailable")
         from datetime import timedelta
         now = datetime.utcnow()
         days_7_ago = now - timedelta(days=7)
         
         # Aggregate leads (jobs with emails) by day
-        cursor = jobs_collection.find({
+        cursor = live_jobs.find({
             "target_email": {"$ne": None},
             "created_at": {"$gte": days_7_ago}
         })
@@ -451,7 +487,10 @@ async def get_analytics_trends():
             data[day] = 0
             
         for j in jobs:
-            day = j["created_at"].strftime("%b %d")
+            created_at = j.get("created_at")
+            if not created_at:
+                continue
+            day = created_at.strftime("%b %d")
             if day in data:
                 data[day] += 1
                 
@@ -463,7 +502,17 @@ async def get_analytics_trends():
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok"}
+    ws_settings = await get_workspace_settings()
+    return {
+        "status": "ok",
+        "integrations": {
+            "groq": bool(ws_settings.get("groq_api_key") or settings.GROQ_API_KEY),
+            "gemini": bool(ws_settings.get("google_api_key") or settings.GOOGLE_API_KEY),
+            "serper": bool(ws_settings.get("serper_api_key") or settings.SERPER_API_KEY),
+            "hunter": bool(ws_settings.get("hunter_api_key") or settings.HUNTER_API_KEY),
+            "smtp": bool(ws_settings.get("smtp_user") and ws_settings.get("smtp_password"))
+        }
+    }
 
 @app.websocket("/ws/jobs/{job_id}")
 async def websocket_endpoint(websocket: WebSocket, job_id: str):

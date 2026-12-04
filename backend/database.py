@@ -1,28 +1,62 @@
+from pathlib import Path
+
+from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import contextvars
 import asyncio
 import logging
 
+load_dotenv(dotenv_path=Path(__file__).parent / ".env")
+
 logger = logging.getLogger(__name__)
 
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 
-# If MONGO_URI is set to something other than localhost default, try to connect
-# Otherwise fallback to mongomock safely to prevent Windows socket deadlocks
-if "localhost:27017" not in MONGO_URI:
-    logger.info(f"Connecting to live MongoDB at {MONGO_URI}...")
-    client = AsyncIOMotorClient(MONGO_URI, serverSelectionTimeoutMS=2000)
-else:
-    logger.warning(f"MongoDB not configured. Falling back to mongomock (in-memory) to prevent crash.")
-    from mongomock_motor import AsyncMongoMockClient as MockAsyncIOMotorClient
-    client = MockAsyncIOMotorClient()
+client = None
+db = None
+jobs_collection = None
+campaigns_collection = None
+settings_collection = None
+templates_collection = None
 
-db = client.firereach_db
-jobs_collection = db.get_collection("jobs")
-campaigns_collection = db.get_collection("campaigns")
-settings_collection = db.get_collection("settings")
-templates_collection = db.get_collection("templates")
+
+def _build_mock_client():
+    from mongomock_motor import AsyncMongoMockClient as MockAsyncIOMotorClient
+    mock_client = MockAsyncIOMotorClient()
+    mock_client._fire_reach_mock = True
+    return mock_client
+
+
+async def ensure_database_ready():
+    global client, db, jobs_collection, campaigns_collection, settings_collection, templates_collection
+
+    if db is not None and jobs_collection is not None and campaigns_collection is not None:
+        try:
+            if client is not None and not getattr(client, "_fire_reach_mock", False):
+                await client.admin.command("ping")
+            return
+        except Exception:
+            logger.warning("Mongo ping failed; switching to in-memory fallback.")
+
+    try:
+        if "localhost:27017" in MONGO_URI:
+            raise RuntimeError("Using local MongoDB fallback")
+
+        logger.info(f"Connecting to live MongoDB at {MONGO_URI}...")
+        candidate = AsyncIOMotorClient(MONGO_URI, serverSelectionTimeoutMS=2000, tlsAllowInvalidCertificates=True)
+        await candidate.admin.command("ping")
+        client = candidate
+        logger.info("Connected to MongoDB successfully.")
+    except Exception as exc:
+        logger.warning(f"MongoDB unavailable ({exc}). Falling back to mongomock (in-memory) to prevent crash.")
+        client = _build_mock_client()
+
+    db = client.firereach_db
+    jobs_collection = db.get_collection("jobs")
+    campaigns_collection = db.get_collection("campaigns")
+    settings_collection = db.get_collection("settings")
+    templates_collection = db.get_collection("templates")
 
 
 current_job_id = contextvars.ContextVar('current_job_id', default=None)
@@ -53,7 +87,7 @@ async def get_db():
 async def update_job_state(job_id: str, updates: dict):
     if not job_id:
         return
-    await jobs_collection.update_one({"_id": job_id}, {"$set": updates})
+    await jobs_collection.update_one({"_id": job_id}, {"$set": updates}, upsert=True)
     
     # Broadcast to frontend via websockets
     try:

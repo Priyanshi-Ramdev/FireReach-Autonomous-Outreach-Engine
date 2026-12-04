@@ -1,25 +1,33 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import Sidebar from './components/Sidebar';
-import Dashboard from './components/Dashboard';
-import Campaigns from './components/Campaigns';
-import Leads from './components/Leads';
-import Login from './components/Login';
-import Settings from './components/Settings';
-import QuickSend from './components/QuickSend';
+import Sidebar from './components/Sidebar.v2';
+import Dashboard from './components/Dashboard.v2';
+import Campaigns from './components/Campaigns.v2';
+import Leads from './components/Leads.v2';
+import Login from './components/Login.v2';
+import Settings from './components/Settings.v2';
+import QuickSend from './components/QuickSend.v2';
 
 function App() {
-  const [authToken, setAuthToken] = useState(localStorage.getItem("firereach_token"));
+  const [authToken, setAuthToken] = useState(localStorage.getItem('firereach_token'));
 
-  if (!authToken) {
-    return <Login setAuthToken={setAuthToken} />;
-  }
+  useEffect(() => {
+    const syncAppearance = () => {
+      document.documentElement.dataset.theme = localStorage.getItem('firereach_theme') || 'light';
+      document.documentElement.dataset.accent = localStorage.getItem('firereach_accent') || 'violet';
+    };
+    syncAppearance();
+    window.addEventListener('firereach-appearance-change', syncAppearance);
+    return () => window.removeEventListener('firereach-appearance-change', syncAppearance);
+  }, []);
+
+  if (!authToken) return <Login setAuthToken={setAuthToken} />;
 
   return (
     <BrowserRouter>
-      <div className="min-h-screen bg-slate-50 flex">
+      <div className="app-shell">
         <Sidebar />
-        <main className="flex-1 ml-64 overflow-y-auto">
+        <main className="app-main">
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/campaigns" element={<Campaigns />} />

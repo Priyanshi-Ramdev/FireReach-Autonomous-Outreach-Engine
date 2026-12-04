@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Send, Mail, User, Type, Loader2, CheckCircle, AlertCircle } from 'lucide-react';
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8001';
+
 export default function QuickSend() {
   const [formData, setFormData] = useState({
     to_email: '',
@@ -17,8 +19,7 @@ export default function QuickSend() {
 
     const token = localStorage.getItem('firereach_token');
     try {
-      // Using a completely unique route to bypass any stale server cache
-      const response = await fetch('http://127.0.0.1:8000/api/quick-manual-dispatch', {
+      const response = await fetch(`${API_URL}/api/quick-manual-dispatch`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

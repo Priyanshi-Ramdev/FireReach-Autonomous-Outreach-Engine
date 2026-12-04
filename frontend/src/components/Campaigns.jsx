@@ -5,7 +5,7 @@ import { listCampaigns, createCampaign } from "../api";
 
 export default function Campaigns() {
   const [campaigns, setCampaigns] = useState([]);
-  const [formData, setFormData] = useState({ name: "", icp: "", count: 3 });
+  const [formData, setFormData] = useState({ name: "", icp: "", count: 3, location: "" });
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
 
@@ -29,8 +29,8 @@ export default function Campaigns() {
     setLoading(true);
     setSuccess(false);
     try {
-      await createCampaign(formData.name, formData.icp, formData.count);
-      setFormData({ name: "", icp: "", count: 3 });
+      await createCampaign(formData.name, formData.icp, formData.count, formData.location);
+      setFormData({ name: "", icp: "", count: 3, location: "" });
       setSuccess(true);
       await loadCampaigns();
       setTimeout(() => setSuccess(false), 5000);
@@ -80,6 +80,16 @@ export default function Campaigns() {
                 onChange={e => setFormData({ ...formData, icp: e.target.value })}
                 className="w-full border border-gray-200 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none resize-none transition-all"
                 placeholder="Target demographic..."
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1 block">Location (Optional)</label>
+              <input
+                type="text"
+                value={formData.location}
+                onChange={e => setFormData({ ...formData, location: e.target.value })}
+                className="w-full border border-gray-200 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                placeholder="e.g. Panipat, London"
               />
             </div>
             <div>

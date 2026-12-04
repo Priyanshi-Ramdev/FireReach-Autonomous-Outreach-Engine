@@ -1,4 +1,5 @@
 from langchain.tools import tool
+from typing import Optional, List
 import os
 import httpx
 import json
@@ -7,6 +8,7 @@ from config import settings
 from database import current_job_id, update_job_state, get_job_state, get_workspace_settings
 from websocket_manager import manager
 from llm_factory import get_llm, resilient_ainvoke
+from langchain_core.messages import HumanMessage
 
 async def stream_thought(job_id: str, status: str, thought: str):
     if job_id:
@@ -30,16 +32,13 @@ async def tool_signal_harvester(company: str) -> str:
     if job_id:
         await update_job_state(job_id, {"status": "harvesting_signals"})
 
-    serper_api_key = settings.SERPER_API_KEY
+    ws_settings = await get_workspace_settings()
+    serper_api_key = ws_settings.get("serper_api_key") or settings.SERPER_API_KEY
     if not serper_api_key:
-        mock_signals = [
-            f"{company} raises Series C funding",
-            f"{company} hiring 15 backend engineers",
-            f"{company} launches new API product"
-        ]
+        await stream_thought(job_id, "AI: Configuration", "No Serper API key is configured. Live signals are unavailable.")
         if job_id:
-            await update_job_state(job_id, {"signals": mock_signals})
-        return json.dumps(mock_signals)
+            await update_job_state(job_id, {"signals": []})
+        return json.dumps([])
 
     url = "https://google.serper.dev/search"
     payload = json.dumps({
@@ -90,19 +89,18 @@ async def tool_research_analyst(signals: str, icp: str) -> str:
     if job_id:
         await update_job_state(job_id, {"status": "analyzing_research"})
 
-    api_key = settings.GROQ_API_KEY
+    ws_settings = await get_workspace_settings()
+    api_key = ws_settings.get("groq_api_key") or settings.GROQ_API_KEY
     if not api_key:
-        mock_research = (
-            f"Analysis of signals based on ICP: {icp}. The company shows strong alignment. "
-            "They recently raised funding and are expanding their engineering team. "
-            "Rapid engineering growth often introduces security risks, making them a prime candidate."
+        account_brief = (
+            f"The account should be approached around its fit with the ICP: {icp}. "
+            "Emphasize practical growth, team scaling, and measurable business impact."
         )
         if job_id:
-            await update_job_state(job_id, {"research": mock_research})
-        return mock_research
+            await update_job_state(job_id, {"research": account_brief})
+        return account_brief
 
     try:
-        ws_settings = await get_workspace_settings()
         _, llms = await get_llm(ws_settings, model_type="instant")
         
         from langchain_core.messages import HumanMessage, SystemMessage
@@ -152,6 +150,12 @@ async def tool_outreach_automated_sender(signals: str, icp: str, company: str, e
         "You never use generic phrases. Every email feels personal and relevant."
     )
     
+    unverified_email = (
+        not email_address
+        or "@" not in email_address
+        or email_address.lower().startswith(("lookup-needed", "none@", "unknown@", "contact@"))
+    )
+
     # Load lead name from job state if available
     lead_name = ""
     lead_title = ""
@@ -202,6 +206,8 @@ async def tool_outreach_automated_sender(signals: str, icp: str, company: str, e
         try:
             sig_list = json.loads(signals) if signals.strip().startswith("[") else [signals]
             top_signal = sig_list[0] if sig_list else f"{company} is growing rapidly"
+            if any(marker in str(top_signal).lower() for marker in ("failed", "not_found", "404", "api key", "error calling model", "not found for api")):
+                top_signal = f"{company} is expanding its team and technology operations"
         except Exception:
             top_signal = f"{company} is showing strong growth signals"
 
@@ -211,7 +217,7 @@ async def tool_outreach_automated_sender(signals: str, icp: str, company: str, e
             f"Hi {first_name},\n\n"
             f"I came across {company} recently — specifically: {top_signal.strip('.')}. "
             f"That caught my attention because it aligns exactly with the companies we work with: {icp}.\n\n"
-            f"We help teams like yours [key value proposition] — typically seeing results within the first 30 days.\n\n"
+            f"We help teams like yours improve go-to-market efficiency and build more relevant buyer conversations — typically seeing measurable momentum within the first 30 days.\n\n"
             f"Worth a 15-min call this week?\n\n"
             f"Best,\nFireReach Agent"
         )
@@ -235,23 +241,25 @@ async def tool_outreach_automated_sender(signals: str, icp: str, company: str, e
             "status": "sending"
         })
 
-    # --- AUTO-SEND the email immediately ---
-    await stream_thought(job_id, "AI: Sending", f"Auto-dispatching email to {email_address}...")
-    
-    try:
-        # Build HTML body
-        html_body = body.replace("\n", "<br>") if body else email_content.replace("\n", "<br>")
-        result = send_email(email_address, subject, html_body)
-        
-        if result.get("status") in ("sent", "mocked"):
-            final_status = "sent"
-            await stream_thought(job_id, "✅ Email Sent", f"Email dispatched to {email_address} — Subject: {subject}")
-        else:
-            final_status = "pending_approval"  # SMTP failed, show for manual send
-            await stream_thought(job_id, "⚠️ SMTP Error", f"Auto-send failed: {result.get('message', 'Unknown error')}. Review the draft below.")
-    except Exception as smtp_err:
+    # --- Delivery guard: only send to a real, verified address ---
+    if unverified_email:
         final_status = "pending_approval"
-        await stream_thought(job_id, "⚠️ SMTP Error", f"Could not auto-send: {str(smtp_err)[:80]}. Draft saved for manual review.")
+        await stream_thought(job_id, "⚠️ Email Needs Review", "No verified recipient address was found. The outreach draft is saved for manual review.")
+    else:
+        await stream_thought(job_id, "AI: Sending", f"Auto-dispatching email to {email_address}...")
+        try:
+            plain_body = body if body else email_content
+            result = send_email(email_address, subject, plain_body)
+
+            if result.get("status") in ("sent", "mocked"):
+                final_status = "sent"
+                await stream_thought(job_id, "✅ Email Sent", f"Email dispatched to {email_address} — Subject: {subject}")
+            else:
+                final_status = "pending_approval"
+                await stream_thought(job_id, "⚠️ SMTP Error", f"Auto-send failed: {result.get('message', 'Unknown error')}. Review the draft below.")
+        except Exception as smtp_err:
+            final_status = "pending_approval"
+            await stream_thought(job_id, "⚠️ SMTP Error", f"Could not auto-send: {str(smtp_err)[:80]}. Draft saved for manual review.")
 
     if job_id:
         await update_job_state(job_id, {
@@ -268,27 +276,26 @@ async def tool_outreach_automated_sender(signals: str, icp: str, company: str, e
 # ---------------------------------------------------------------------------
 
 @tool
-async def tool_company_finder(icp: str) -> str:
+async def tool_company_finder(icp: str, location: Optional[str] = None) -> str:
     """
-    Find 3 target companies that perfectly match the described Ideal Customer Profile (ICP).
+    Find target companies (up to 15) that perfectly match the described Ideal Customer Profile (ICP) and optional location.
     Returns a JSON list of objects with 'name' and 'domain' keys.
     """
     job_id = current_job_id.get()
     if job_id:
         await update_job_state(job_id, {"status": "finding_companies"})
 
-    serper_api_key = settings.SERPER_API_KEY
-    if not serper_api_key:
-        mock = [
-            {"name": "Acme Corp", "domain": "acmecorp.com"},
-            {"name": "Globex", "domain": "globex.com"},
-            {"name": "Initech", "domain": "initech.com"},
-        ]
-        return json.dumps(mock)
+    ws_settings = await get_workspace_settings()
+    serper_api_key = ws_settings.get("serper_api_key") or settings.SERPER_API_KEY
 
     url = "https://google.serper.dev/search"
-    query = f"top companies that match ideal customer profile: {icp} site:linkedin.com OR crunchbase.com OR techcrunch.com"
-    payload = json.dumps({"q": query})
+    if location:
+        # Exclude directories to force search engine to return official company domains
+        query = f"{icp} in {location} official website -site:indiamart.com -site:dnb.com -site:zaubacorp.com -site:justdial.com -site:linkedin.com -site:zoominfo.com -site:yellowpages.com -site:facebook.com -site:instagram.com -site:wikipedia.org"
+    else:
+        query = f"top companies that match ideal customer profile: {icp} site:linkedin.com OR crunchbase.com OR techcrunch.com"
+        
+    payload = json.dumps({"q": query, "num": 10})
     headers = {
         'X-API-KEY': serper_api_key,
         'Content-Type': 'application/json'
@@ -304,19 +311,20 @@ async def tool_company_finder(icp: str) -> str:
 
         context = "\n".join([
             f"- {item.get('title')} | URL: {item.get('link')} | {item.get('snippet')}"
-            for item in data.get('organic', [])[:6]
+            for item in data.get('organic', [])[:30]
         ])
 
         if not llms.get("groq") and not llms.get("gemini"):
             companies = [
                 {"name": item.get('title', '').split(' - ')[0], "domain": ""}
-                for item in data.get('organic', [])[:3]
+                for item in data.get('organic', [])[:15]
             ]
             return json.dumps(companies)
 
         prompt = (
-            f"Based on these search results, identify 3 specific real companies that best match this ICP: {icp}.\n"
+            f"Based on these search results, identify up to 15 specific unique real companies that best match this ICP: {icp}" + (f" and location: {location}" if location else "") + ".\n"
             "For each company, provide its exact company name and its primary website domain (e.g. stripe.com).\n"
+            "CRITICAL: The domain MUST be the official website domain of the company (e.g. 'companyname.com'). Do NOT use directory domains like dnb.com, zaubacorp.com, indiamart.com, linkedin.com, local registries, or yellowpages. If the official website domain is not present in the results for a company, set the domain to 'unknown'.\n"
             "Output ONLY a valid JSON array with NO extra text. Format:\n"
             '[ {{"name": "Company Name", "domain": "companydomain.com"}}, ...]\n\n'
             f"Search Results:\n{context}"
@@ -332,9 +340,25 @@ async def tool_company_finder(icp: str) -> str:
             content = content.strip()
 
         try:
-            first = json.loads(content)
-            if isinstance(first, list) and first and job_id:
-                await update_job_state(job_id, {"target_company": first[0].get("name", "")})
+            parsed = json.loads(content)
+            if isinstance(parsed, list):
+                seen = set()
+                deduped = []
+                for item in parsed:
+                    name = item.get("name")
+                    if not name:
+                        continue
+                    name_clean = name.strip().lower()
+                    domain_clean = item.get("domain", "").strip().lower()
+                    
+                    if name_clean not in seen:
+                        seen.add(name_clean)
+                        if domain_clean and domain_clean not in ["", "unknown", "none"]:
+                            seen.add(domain_clean)
+                        deduped.append(item)
+                if job_id and deduped:
+                    await update_job_state(job_id, {"target_company": deduped[0].get("name", "")})
+                return json.dumps(deduped)
         except Exception:
             pass
 
@@ -354,7 +378,9 @@ async def tool_lead_finder(company: str, domain: str, icp: str) -> str:
     if job_id:
         await update_job_state(job_id, {"status": "finding_leads", "target_company": company})
 
-    serper_api_key = settings.SERPER_API_KEY
+    ws_settings = await get_workspace_settings()
+    serper_api_key = ws_settings.get("serper_api_key") or settings.SERPER_API_KEY
+
     import re
     words = [w for w in re.findall(r'\b\w+\b', icp.lower()) if len(w) > 3 and w not in ["that", "with", "from", "their"]]
     icp_keywords = " ".join(words[:4])
@@ -421,7 +447,7 @@ async def tool_lead_finder(company: str, domain: str, icp: str) -> str:
     except Exception:
         candidates = [{"first_name": "Unknown", "last_name": "Unknown", "title": "Executive"}]
 
-    hunter_key = settings.HUNTER_API_KEY
+    hunter_key = ws_settings.get("hunter_api_key") or settings.HUNTER_API_KEY
     if not hunter_key:
         return json.dumps({"error": "HUNTER_API_KEY is missing. Real email discovery requires an API key."})
 
@@ -508,24 +534,14 @@ async def tool_lead_finder(company: str, domain: str, icp: str) -> str:
             pass
 
     if not best_email:
-        # ABSOLUTE FALLBACK: Return the top candidate even without a verified email
-        if candidates and len(candidates) > 0:
+        if candidates and candidates[0].get("first_name") not in (None, "", "Unknown"):
             best_candidate = candidates[0]
-            best_email = f"lookup-needed@{domain}"
-            best_source = "LinkedIn (Manual Lookup Needed)"
+            best_email = ""
+            best_source = "Serper profile (email unverified)"
             best_confidence = 0
-            await stream_thought(job_id, "System: Manual Mode", f"Could not verify email for {best_candidate.get('first_name')}. Returning profile for manual review.")
+            await stream_thought(job_id, "System: Manual Mode", "No verified email was found. The profile is available for manual outreach review.")
         else:
-            # ENSURE NO BLANK SCREEN: Return a synthetic manual card
-            return json.dumps([{
-                "name": "General Executive",
-                "first_name": "General",
-                "last_name": "Executive",
-                "title": "Decision Maker",
-                "email": f"contact@{domain}",
-                "confidence": 0,
-                "source": "Manual Hub (System Fallback)"
-            }])
+            return json.dumps({"error": "No decision-maker profile found for this company."})
 
     full_name = f"{best_candidate['first_name']} {best_candidate['last_name']}".strip()
     title = best_candidate['title']
